@@ -1,0 +1,31 @@
+{
+  "name": "api4magpie",
+  "version": "0.1.0",
+  "description": "在 Magpie 中自动安装并运行 Duck2API 和 Aurora (GPT2api)，也可连接已部署的服务。",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./server": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "runtime.mjs",
+    "releases.json",
+    "install.ps1",
+    "README.md"
+  ],
+  "keywords": [
+    "magpie-plugin",
+    "duck2api",
+    "aurora",
+    "gpt2api"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aurora-develop/api4magpie.git"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
