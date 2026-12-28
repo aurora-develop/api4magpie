@@ -188,3 +188,4 @@ function plugin(id, input) {
 
 export const Duck2APIPlugin = async (input = {}) => plugin('duck2api', input)
 export const AuroraPlugin = async (input = {}) => plugin('aurora', input)
+export { OpenAIApiPlugin } from './openai.mjs'
