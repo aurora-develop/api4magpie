@@ -1,5 +1,33 @@
 import { createRuntime } from './runtime.mjs'
 
+function external(baseURL, token) {
+  try {
+    const key = typeof token === 'string' ? token.trim().replace(/^Bearer +/i, '') : ''
+    if (!/^[!-~]+$/.test(key) || /^eyJ[\w-]+[.]/.test(key)) {
+      return { type: 'failed', error: '请填写服务端配置的 Authorization 密钥，免密填 -' }
+    }
+    return { type: 'success', key, metadata: { mode: 'external', baseURL: apiBase(baseURL) } }
+  } catch {
+    return { type: 'failed', error: '请输入完整的 HTTP(S) 服务地址' }
+  }
+}
+
+function imported(texts) {
+  const results = []
+  for (const [index, text] of texts.entries()) {
+    try {
+      const data = JSON.parse(text)
+      for (const item of Array.isArray(data) ? data : [data]) {
+        if (results.length >= 100) return [{ type: 'failed', error: '每批最多 100 项' }]
+        results.push(external(item?.baseURL, item?.serviceToken))
+      }
+    } catch {
+      results.push({ type: 'failed', error: '文件 ' + (index + 1) + ' 的 JSON 格式错误' })
+    }
+  }
+  return results.length ? results : [{ type: 'failed', error: '请填写 baseURL 和 serviceToken' }]
+}
+
 const sdk = '@ai-sdk/openai-compatible'
 const services = {
   duck2api: {
@@ -7,7 +35,7 @@ const services = {
     upstream: 'https://duck.ai',
     defaults: ['gpt-5.4-mini', 'gpt-5.4-nano', 'claude-haiku-4-5', 'mistral-small', 'tinfoil/gpt-oss-120b'],
   },
-  aurora: { name: 'Aurora (GPT2api)', upstream: 'https://chatgpt.com', defaults: ['auto'] },
+  gpt2api: { name: 'GPT2api', upstream: 'https://chatgpt.com', defaults: ['auto'] },
 }
 
 function apiBase(value) {
@@ -56,7 +84,7 @@ function methods(id, local) {
       },
     },
     {
-      type: 'api', label: '连接已有 API',
+      type: 'api', label: '连接已有 API · 添加服务 Access Token',
       prompts: [
         {
           type: 'text', key: 'baseURL', message: 'API 地址', placeholder: 'http://127.0.0.1:8080/v1',
@@ -64,15 +92,10 @@ function methods(id, local) {
             try { apiBase(value) } catch { return '请输入完整的 HTTP(S) 服务地址' }
           },
         },
-        { type: 'password', key: 'apiKey', message: '服务 API Key（免密填 -）' },
+        { type: 'password', key: 'apiKey', message: services[id].name + ' 服务 Access Token（Authorization，免密填 -）' },
       ],
       async authorize({ baseURL, apiKey } = {}) {
-        try {
-          const key = apiKey?.trim().replace(/^Bearer\s+/i, '') || '-'
-          return { type: 'success', key, metadata: { mode: 'external', baseURL: apiBase(baseURL) } }
-        } catch {
-          return { type: 'failed', error: '请输入完整的 HTTP(S) 服务地址' }
-        }
+        return external(baseURL, apiKey)
       },
     },
   ]
@@ -123,11 +146,15 @@ function plugin(id, input) {
   const runtime = createRuntime(id)
   // Magpie builds the SDK URL before invoking fetch. Only fetch resolves the current port.
   const api = 'https://' + id + '.invalid/v1'
-  const local = async signal => runtime.ready({ signal, proxy: await input.magpie?.proxy?.(service.upstream) })
-  async function connect(auth, signal) {
+  const options = async signal => ({
+    signal, proxy: await input.magpie?.proxy?.(service.upstream),
+    autoUpdate: input.magpie?.option?.(id, 'autoUpdate') ?? true,
+  })
+  const local = async signal => runtime.ready(await options(signal))
+  async function connect(auth, signal, send) {
     if (auth?.type !== 'api' || !auth.key) throw new Error('请先在 Magpie 中连接 ' + service.name)
-    if (auth.metadata?.mode === 'managed') return local(signal)
-    return { baseURL: apiBase(auth.metadata?.baseURL), key: auth.key }
+    if (auth.metadata?.mode === 'managed') return runtime.request(await options(signal), send)
+    return send({ baseURL: apiBase(auth.metadata?.baseURL), key: auth.key })
   }
 
   return {
@@ -140,19 +167,24 @@ function plugin(id, input) {
     },
     auth: {
       provider: id,
+      importFrom: '粘贴 JSON 或选择文件，每项填写 baseURL 和 serviceToken（服务端 Authorization 密钥）。',
+      import: imported,
       cli: runtime.cli,
       methods: methods(id, local),
       same(a, b) { return a.key === b.key && a.metadata?.baseURL === b.metadata?.baseURL },
-      options: id === 'duck2api' ? [{ key: 'webSearch', label: '默认启用 Duck.ai 联网搜索', default: false }] : [],
+      options: [
+        { key: 'autoUpdate', label: '自动更新 ' + service.name, default: true, placement: 'top',
+          description: '本机托管模式每 6 小时检查一次正式版，新版通过启动检查后启用。' },
+        ...(id === 'duck2api' ? [{ key: 'webSearch', label: '默认启用 Duck.ai 联网搜索', default: false }] : []),
+      ],
       async loader(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== 'api') return {}
         return {
           baseURL: api, apiKey: 'api4magpie',
           async fetch(url, init = {}) {
-            const endpoint = await connect(await getAuth(), init.signal)
             const search = id === 'duck2api' && input.magpie?.option?.(id, 'webSearch')
-            return forward(id, endpoint, url, init, search)
+            return connect(await getAuth(), init.signal ?? url?.signal, endpoint => forward(id, endpoint, url, init, search))
           },
         }
       },
@@ -161,14 +193,16 @@ function plugin(id, input) {
       id,
       async models(provider, { auth, signal, local: offline } = {}) {
         if (auth?.type !== 'api' || offline) return provider.models
-        const endpoint = await connect(auth, signal)
-        const guest = id === 'aurora' && auth.metadata?.mode === 'managed'
-        if (guest) return provider.models
+        const guest = id === 'gpt2api' && auth.metadata?.mode === 'managed'
+        if (guest) {
+          await local(signal)
+          return provider.models
+        }
         const timeout = AbortSignal.timeout(12_000)
-        const res = await fetch(endpoint.baseURL + '/models', {
+        const res = await connect(auth, signal, endpoint => fetch(endpoint.baseURL + '/models', {
           headers: upstreamHeaders(endpoint.key), redirect: 'error',
           signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        })
+        }))
         if (!res.ok) {
           await res.body?.cancel()
           throw new Error(service.name + ' 模型列表请求失败 · HTTP ' + res.status)
@@ -176,7 +210,7 @@ function plugin(id, input) {
         const data = (await res.json()).data
         const ids = Array.isArray(data) ? data.map(row => row?.id).filter(value => typeof value === 'string' && value.trim()) : []
         if (!ids.length) throw new Error(service.name + ' 返回了空模型列表')
-        if (id === 'aurora') ids.unshift('auto')
+        if (id === 'gpt2api') ids.unshift('auto')
         const rows = modelRows(id, ids, true)
         return Object.fromEntries(Object.entries(rows).map(([model, row]) => [model, {
           ...row, id: model, api: { id: row.id ?? model, url: api, npm: sdk },
@@ -187,5 +221,4 @@ function plugin(id, input) {
 }
 
 export const Duck2APIPlugin = async (input = {}) => plugin('duck2api', input)
-export const AuroraPlugin = async (input = {}) => plugin('aurora', input)
-export { OpenAIApiPlugin } from './openai.mjs'
+export const GPT2APIPlugin = async (input = {}) => plugin('gpt2api', input)
