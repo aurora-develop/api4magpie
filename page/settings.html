@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>api4magpie</title>
+<style>
+:root {color-scheme:light dark;font:14px/1.55 Inter,"Segoe UI","Microsoft YaHei UI",sans-serif;--ink:light-dark(#192638,#e3eaf5);--muted:light-dark(#58687b,#aab6c8);--line:light-dark(#dce3ec,#364356);--panel:light-dark(#fff,#1b2330);--accent:light-dark(#155ac4,#8dbbff)}
+* {box-sizing:border-box}
+body {margin:0;background:light-dark(#f5f7fb,#111721);color:var(--ink)}
+main {max-width:1000px;margin:auto;padding:clamp(14px,3.6vw,38px)}
+header,.row,.buttons {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header,.row {justify-content:space-between}
+header {margin-bottom:24px}
+h1,h2,p {margin:0}
+h1 {font-size:25px;letter-spacing:-.6px} h2 {font-size:19px}
+small,p,summary,output {font-size:13px;color:var(--muted)}
+.version {font:13px 'IBM Plex Mono',monospace;color:var(--muted);font-weight:500}
+#services {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:18px}
+article {background:var(--panel);border:1px solid var(--line);border-radius:15px;padding:clamp(15px,2.3vw,24px);min-width:0}
+.badge {border-radius:6px;background:light-dark(#e7f6ef,#16392e);color:light-dark(#126246,#80dbb8);padding:3px 9px;font-size:12px}
+section {border-top:1px solid var(--line);margin-top:18px;padding-top:16px}
+label {display:block;font-weight:550;margin:14px 0 5px}
+.row label {margin:0}
+button,input,select {font:inherit;background:var(--panel);color:inherit;border:1px solid var(--line);padding:8px 12px;border-radius:8px;max-width:100%}
+button,select,summary {cursor:pointer}
+button:hover,select:hover {border-color:var(--accent)}
+button:disabled {opacity:.55;cursor:wait}
+.primary {background:#185fce;border-color:#185fce;color:#fff}
+input {width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+.update,.buttons {margin-top:14px}
+header .buttons {margin:0}
+output {display:block;min-height:20px;margin-top:10px;color:var(--accent)}
+.error {color:light-dark(#b62b37,#ff979d)}
+code {overflow-wrap:anywhere;font:12px/1.6 monospace}
+footer {margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div><h1>api4magpie <span class="version">v__VERSION__</span></h1><p id="release" role="status">插件更新由 Magpie 管理</p></div>
+    <div class="buttons"><button id="check">检查新版</button><button id="open">插件详情 ↗</button></div>
+  </header>
+  <div id="services"></div>
+  <footer><p>页面设置作用于对应的本机托管账号。外部服务使用 HTTPS，本机地址也可使用 HTTP。密钥保存在系统凭据库中。</p></footer>
+</main>
+<template id="service">
+  <article>
+    <div class="row"><h2></h2><span class="badge">读取中…</span></div>
+    <p class="binary"></p>
+    <section>
+      <div class="row"><label class="policy">自动更新</label>
+        <select><option value="inherit">跟随服务商</option><option value="on">开启</option><option value="off">关闭</option></select>
+      </div>
+      <div class="row update"><small></small><button data-update>检查并更新</button></div>
+    </section>
+    <section>
+      <label>API 地址<input type="url" data-url placeholder="http://127.0.0.1:8080/v1" autocomplete="off" spellcheck="false"></label>
+      <label>服务 Access Token<input type="password" data-token placeholder="服务端 Authorization 密钥，免密填 -" autocomplete="new-password"></label>
+      <div class="buttons"><button class="primary" data-save>保存并使用</button><button data-reset>恢复本机</button></div>
+      <output aria-live="polite"></output>
+      <details><summary>本机程序路径</summary><code></code></details>
+    </section>
+  </article>
+</template>
+<script nonce="__NONCE__">
+const theme = new URLSearchParams(location.search).get('theme')
+if (['light','dark'].includes(theme)) document.documentElement.style.colorScheme = theme
+async function api(body) {
+  const response = await fetch('./api', {
+    method: 'POST', headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ ...body, nonce: '__NONCE__' }),
+  })
+  if (response.status === 403) throw Error('页面已过期，请重新打开 api4magpie')
+  const data = await response.json()
+  if (!response.ok) throw Error(data.error || '操作失败')
+  return data
+}
+function service(id, name) {
+  const card = document.querySelector('template').content.firstElementChild.cloneNode(true)
+  card.dataset.id = id
+  const get = selector => card.querySelector(selector)
+  const address = get('[data-url]')
+  const token = get('[data-token]')
+  const policy = get('select')
+  const output = get('output')
+  const reset = get('[data-reset]')
+  let state
+  let confirming = false
+  get('h2').textContent = name
+  policy.id = id + '-policy'
+  get('.policy').htmlFor = policy.id
+  document.querySelector('#services').append(card)
+  function render(data, action) {
+    get('.badge').textContent = data.unavailable ? '凭据读取失败' : data.baseURL ? '外部 API' : '本机托管'
+    get('.binary').textContent = data.running ? '本机运行中 · v' + data.running : data.installed ? '本机已安装 · v' + data.version : '待安装 · v' + data.version
+    get('code').textContent = data.path
+    get('small').textContent = data.enabled ? '使用时每 6 小时检查' : '仅手动检查'
+    policy.value = data.mode
+    if (['save','status','reset'].includes(action)) {
+      address.value = data.baseURL
+      token.value = ''
+      token.placeholder = data.baseURL ? '已保存，输入新密钥可替换' : '服务端 Authorization 密钥，免密填 -'
+    }
+  }
+  async function run(action, fields = {}) {
+    const controls = card.querySelectorAll('button, input, select')
+    for (const item of controls) item.disabled = true
+    output.className = ''
+    output.textContent = action === 'update' ? '正在检查本机程序和上游正式版…' : '处理中…'
+    reset.textContent = '恢复本机'
+    confirming = false
+    try {
+      const data = await api({ id, action, ...fields })
+      const updated = state?.installed && data.version === state.version ? '已是最新版本' : '安装完成'
+      state = data
+      render(data, action)
+      output.textContent = { status: '', policy: '更新策略已保存', save: '已保存，下次请求使用外部 API', reset: '已恢复本机托管', update: updated + ' · v' + data.version }[action]
+      if (data.unavailable) throw Error('请重新填写密钥或恢复本机托管')
+    } catch (error) {
+      if (state) policy.value = state.mode
+      else get('.badge').textContent = '读取失败'
+      output.className = 'error'
+      output.textContent = error.message
+    } finally {
+      for (const item of controls) item.disabled = false
+      reset.disabled = !state?.baseURL && !state?.unavailable
+    }
+  }
+  policy.onchange = () => run('policy', { mode: policy.value })
+  get('[data-save]').onclick = () => run('save', { baseURL: address.value, token: token.value })
+  get('[data-update]').onclick = () => run('update')
+  reset.onclick = () => {
+    if (confirming) return run('reset')
+    confirming = true
+    reset.textContent = '确认恢复'
+    output.textContent = '恢复后将删除本页保存的服务密钥。'
+  }
+  run('status')
+}
+service('duck2api','Duck2API')
+service('gpt2api','GPT2api')
+const release = document.querySelector('#release')
+const check = document.querySelector('#check')
+check.onclick = async () => {
+  check.disabled = true
+  release.textContent = '正在检查插件版本…'
+  try {
+    const data = await api({ action: 'plugin' })
+    release.textContent = data.newer ? '发现 ' + data.tag + '，请打开插件详情更新' : 'GitHub 正式版 ' + data.tag + ' · 当前已是最新'
+  } catch (error) { release.textContent = error.message }
+  finally { check.disabled = false }
+}
+document.querySelector('#open').onclick = () => {
+  if (parent === window) return location.assign('https://github.com/aurora-develop/api4magpie/releases/latest')
+  parent.postMessage({ magpie: 1, id: 'api4magpie-open', method: 'plugin.open', params: { name: 'github:aurora-develop/api4magpie' } }, '*')
+}
+window.addEventListener('message', event => {
+  if (event.source !== parent) return
+  const msg = event.data
+  if (msg?.id === 'api4magpie-open' && msg.error) release.textContent = msg.error
+  if (msg?.magpie === 1 && msg.event === 'theme') document.documentElement.style.colorScheme = msg.data.dark ? 'dark' : 'light'
+})
+</script>
+</body>
+</html>

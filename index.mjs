@@ -1,4 +1,5 @@
 import { createRuntime } from './runtime.mjs'
+import { pageSettings, registerPage } from './panel.mjs'
 
 function external(baseURL, token) {
   try {
@@ -141,16 +142,20 @@ async function forward(id, endpoint, input, init, webSearch) {
   })
 }
 
-function plugin(id, input) {
+function plugin(id, input, settings) {
   const service = services[id]
   const runtime = createRuntime(id)
   // Magpie builds the SDK URL before invoking fetch. Only fetch resolves the current port.
   const api = 'https://' + id + '.invalid/v1'
-  const options = async signal => ({
-    signal, proxy: await input.magpie?.proxy?.(service.upstream),
-    autoUpdate: input.magpie?.option?.(id, 'autoUpdate') ?? true,
-  })
+  const proxy = () => input.magpie?.proxy?.(service.upstream)
+  const page = pageSettings(id, () => input.magpie?.option?.(id, 'autoUpdate') ?? true)
+  if (globalThis.Bun && input.magpie) registerPage(id, { runtime, proxy, page, external }, settings)
+  const options = async signal => ({ signal, proxy: await proxy(), autoUpdate: await page.autoUpdate() })
   const local = async signal => runtime.ready(await options(signal))
+  async function resolveAccount(auth) {
+    if (auth?.metadata?.mode !== 'managed') return auth
+    return await page.account() ?? auth
+  }
   async function connect(auth, signal, send) {
     if (auth?.type !== 'api' || !auth.key) throw new Error('请先在 Magpie 中连接 ' + service.name)
     if (auth.metadata?.mode === 'managed') return runtime.request(await options(signal), send)
@@ -174,7 +179,7 @@ function plugin(id, input) {
       same(a, b) { return a.key === b.key && a.metadata?.baseURL === b.metadata?.baseURL },
       options: [
         { key: 'autoUpdate', label: '自动更新 ' + service.name, default: true, placement: 'top',
-          description: '本机托管模式每 6 小时检查一次正式版，新版通过启动检查后启用。' },
+          description: '在 api4magpie 页面选择「跟随服务商」时生效，使用中每 6 小时检查一次。' },
         ...(id === 'duck2api' ? [{ key: 'webSearch', label: '默认启用 Duck.ai 联网搜索', default: false }] : []),
       ],
       async loader(getAuth) {
@@ -184,7 +189,7 @@ function plugin(id, input) {
           baseURL: api, apiKey: 'api4magpie',
           async fetch(url, init = {}) {
             const search = id === 'duck2api' && input.magpie?.option?.(id, 'webSearch')
-            return connect(await getAuth(), init.signal ?? url?.signal, endpoint => forward(id, endpoint, url, init, search))
+            return connect(await resolveAccount(await getAuth()), init.signal ?? url?.signal, endpoint => forward(id, endpoint, url, init, search))
           },
         }
       },
@@ -193,6 +198,7 @@ function plugin(id, input) {
       id,
       async models(provider, { auth, signal, local: offline } = {}) {
         if (auth?.type !== 'api' || offline) return provider.models
+        auth = await resolveAccount(auth)
         const guest = id === 'gpt2api' && auth.metadata?.mode === 'managed'
         if (guest) {
           await local(signal)
@@ -220,5 +226,5 @@ function plugin(id, input) {
   }
 }
 
-export const Duck2APIPlugin = async (input = {}) => plugin('duck2api', input)
-export const GPT2APIPlugin = async (input = {}) => plugin('gpt2api', input)
+export const Duck2APIPlugin = async (input = {}, settings) => plugin('duck2api', input, settings)
+export const GPT2APIPlugin = async (input = {}, settings) => plugin('gpt2api', input, settings)

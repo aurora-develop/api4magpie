@@ -64,6 +64,19 @@ export async function atomicWrite(path, data, mode = 0o600, signal) {
   }
 }
 
+export async function latestTag(repo, signal) {
+  const base = 'https://github.com/aurora-develop/' + repo + '/releases/'
+  const response = await fetch(base + 'latest', { signal, redirect: 'manual' })
+  const location = response.headers.get('location')
+  await response.body?.cancel()
+  const url = new URL(location || '', base).href
+  const tag = url.slice((base + 'tag/').length)
+  if (!url.startsWith(base + 'tag/v') || !stable.test(tag.slice(1))) {
+    throw new Error('GitHub 版本查询失败 · HTTP ' + response.status)
+  }
+  return tag
+}
+
 export function updateChannel(id, root) {
   const path = join(root, id + '-' + platform() + '.json')
   let next = 0
@@ -82,22 +95,33 @@ export function updateChannel(id, root) {
     await atomicWrite(path, JSON.stringify({ version, archive, checked }), 0o600, signal)
     next = checked + interval
   }
-  async function check(current, signal) {
-    if (Date.now() < next) return
+  async function check(current, signal, force = false) {
+    if (!force && Date.now() < next) return
     const cached = await read()
     if (newer(cached.version, current.version)) return cached
-    if (Date.now() < next) return
+    if (!force && Date.now() < next) return
     next = Date.now() + 15 * 60 * 1000
     const url = 'https://api.github.com/repos/aurora-develop/' + releases[id].repo + '/releases/latest'
     const response = await fetch(url, {
       headers: { accept: 'application/vnd.github+json', 'user-agent': 'api4magpie' },
       signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]), redirect: 'error',
     })
+    if ([403, 429].includes(response.status)) {
+      await response.body?.cancel()
+      const tag = await latestTag(releases[id].repo, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+      if (newer(tag.slice(1), current.version)) throw new Error('发现 ' + tag + '，GitHub 暂时限制校验信息查询，请稍后重试')
+      await save(current, signal)
+      return
+    }
     if (!response.ok) {
       await response.body?.cancel()
       throw new Error('GitHub HTTP ' + response.status)
     }
-    const release = candidate(id, current.version, await response.json())
+    const data = await response.json()
+    const release = candidate(id, current.version, data)
+    if (!release && (data.draft || data.prerelease || !/^v[0-9]+[.][0-9]+[.][0-9]+$/.test(data.tag_name) || newer(data.tag_name.slice(1), current.version))) {
+      throw new Error('上游缺少可验证的正式版发布包')
+    }
     if (release) return target(id, root, release)
     await save(current, signal)
   }

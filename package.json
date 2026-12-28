@@ -1,6 +1,6 @@
 {
   "name": "api4magpie",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "description": "在 Magpie 中自动下载、启动和更新 Duck2API 与 GPT2api，也可连接已有服务。",
   "type": "module",
   "main": "./index.mjs",
@@ -14,13 +14,39 @@
     "updates.mjs",
     "releases.json",
     "install.ps1",
-    "README.md"
+    "README.md",
+    "panel.mjs",
+    "page"
   ],
   "keywords": [
+    "magpie",
+    "magpie-page",
     "magpie-plugin",
     "duck2api",
     "gpt2api"
   ],
+  "magpie": {
+    "name": "api4magpie",
+    "summary": {
+      "zh": "Duck2API 与 GPT2api 的下载、更新和 Access Token 配置",
+      "en": "Download, update and Access Token settings for Duck2API and GPT2api"
+    },
+    "page": {
+      "title": "api4magpie",
+      "titles": {
+        "zh": "api4magpie",
+        "en": "api4magpie"
+      },
+      "file": "page/index.html",
+      "service": {
+        "port": 34592,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 34592
+    }
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/aurora-develop/api4magpie.git"

@@ -108,6 +108,7 @@ export function createRuntime(id, root = join(homedir(), '.cache', 'api4magpie')
   const instances = new Set()
   let running
   let pending
+  let manual
   let updating
   let lifetime = new AbortController()
 
@@ -197,8 +198,8 @@ export function createRuntime(id, root = join(homedir(), '.cache', 'api4magpie')
     }
   }
 
-  async function upgrade(active, signal) {
-    const file = await channel.check(active.file, signal)
+  async function upgrade(active, signal, force = false) {
+    const file = await channel.check(active.file, signal, force)
     if (!file || signal.aborted || running !== active) return
     const next = await launch(file, active.proxy, signal)
     try {
@@ -225,7 +226,7 @@ export function createRuntime(id, root = join(homedir(), '.cache', 'api4magpie')
       const active = await pending
       signal?.throwIfAborted()
       if (active !== running) continue
-      if (autoUpdate && !updating) {
+      if (autoUpdate && !updating && !manual) {
         updating = new AbortController()
         upgrade(active, updating.signal).catch(error => {
           if (!updating.signal.aborted) console.warn(id + ' 自动更新失败，继续使用 v' + active.file.version + ' · ' + error.message)
@@ -264,6 +265,18 @@ export function createRuntime(id, root = join(homedir(), '.cache', 'api4magpie')
       name: id + ' v' + releases[id].version,
       installed: async () => verified(await channel.read()),
       install: async options => ensureBinary(await channel.read(), options),
+    },
+    async status() {
+      const file = await channel.read()
+      return { version: file.version, installed: await verified(file), path: file.path, running: running?.file.version }
+    },
+    update(proxy) {
+      manual ??= (async () => {
+        const active = await ready({ proxy, autoUpdate: false })
+        await upgrade(active, lifetime.signal, true)
+        return running?.file.version
+      })().finally(() => { manual = undefined })
+      return manual
     },
     ready, request, stop,
   }
